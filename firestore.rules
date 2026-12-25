@@ -1,0 +1,41 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // グループIDは推測できない128bitの乱数。IDを知っている人(=招待リンクを受け取った人)だけが
+    // 読み書きできる。グループの一覧取得は誰にも許可しない。
+    match /groups/{gid} {
+      function validGroup() {
+        let d = request.resource.data;
+        return d.keys().hasOnly(['name', 'members', 'tags', 'createdAt'])
+          && d.name is string && d.name.size() > 0 && d.name.size() <= 60
+          && d.members is map && d.members.size() <= 50
+          && d.tags is map && d.tags.size() <= 50
+          && d.createdAt is number;
+      }
+      allow get: if true;
+      allow list, delete: if false;
+      allow create, update: if gid.size() == 22 && validGroup();
+
+      match /expenses/{eid} {
+        function validExpense() {
+          let d = request.resource.data;
+          return d.keys().hasOnly(['kind', 'title', 'payer', 'amount', 'currency', 'rate',
+                                   'mode', 'split', 'tag', 'date', 'createdAt'])
+            && d.kind in ['expense', 'settlement']
+            && d.title is string && d.title.size() <= 100
+            && d.payer is string && d.payer.size() <= 40
+            && d.amount is number && d.amount > 0 && d.amount <= 1000000000
+            && d.currency is string && d.currency.size() == 3
+            && d.rate is number && d.rate > 0
+            && d.mode in ['equal', 'custom']
+            && d.split is map && d.split.size() > 0 && d.split.size() <= 50
+            && d.tag is string && d.tag.size() <= 40
+            && d.date is string && d.date.matches('[0-9]{4}-[0-9]{2}-[0-9]{2}')
+            && d.createdAt is number;
+        }
+        allow read, delete: if true;
+        allow create, update: if exists(/databases/$(database)/documents/groups/$(gid)) && validExpense();
+      }
+    }
+  }
+}
