@@ -1,7 +1,5 @@
 import { DEFAULT_TAGS, type Expense, type ExpenseRow, type Group, type Money } from './types'
 
-export const yenOf = (e: Expense) => Math.round(e.amount * e.rate)
-
 export const fixedMoney = (g: Group): Money | null => (g.money?.mode === 'fixed' ? g.money : null)
 
 /**
@@ -13,15 +11,31 @@ export function applyMoney(g: Group, rows: ExpenseRow[]) {
   return m && m.currency !== 'JPY' ? rows.map((r) => (r.currency === m.currency ? { ...r, rate: m.rate } : r)) : rows
 }
 
-/** 一括設定モード(外貨)のときの、円に対する参考額。それ以外は空文字 */
-export function approx(g: Group, yen: number) {
+/** 集計・表示の基準通貨。金額は最小単位(円なら1円、ドルなら1セント)の整数 = units で計算する */
+export interface Base { currency: string; rate: number; digits: number }
+export const YEN: Base = { currency: 'JPY', rate: 1, digits: 0 }
+export function baseOf(g: Group): Base {
   const m = fixedMoney(g)
-  if (!m || m.currency === 'JPY') return ''
-  const v = yen / m.rate
-  return `約 ${v.toLocaleString('ja-JP', { maximumFractionDigits: v < 1000 ? 2 : 0 })} ${m.currency}`
+  if (!m || m.currency === 'JPY') return YEN
+  const digits = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: m.currency }).resolvedOptions().maximumFractionDigits ?? 2
+  return { currency: m.currency, rate: m.rate, digits }
 }
+export function toUnits(amount: number, currency: string, rate: number, b: Base) {
+  // 同じ通貨は円を経由せずに計算し、換算の端数でずれないようにする
+  const v = currency === b.currency ? amount : (amount * rate) / b.rate
+  return Math.round(v * 10 ** b.digits + 1e-7)
+}
+export const unitsOf = (e: Expense, b: Base) => toUnits(e.amount, e.currency, e.rate, b)
+export const fromUnits = (units: number, b: Base) => units / 10 ** b.digits
+export function fmtUnits(units: number, b: Base) {
+  if (b.currency === 'JPY') return fmtYen(units)
+  return new Intl.NumberFormat('ja-JP', { style: 'currency', currency: b.currency }).format(fromUnits(units, b))
+}
+/** 基準通貨が外貨のときに添える円の参考額。円が基準なら空文字 */
+export const yenRef = (units: number, b: Base) =>
+  b.currency === 'JPY' ? '' : `約 ${fmtYen(Math.round(fromUnits(units, b) * b.rate))}`
 
-/** 円の合計を重みで整数に配分する。端数は支払った人から順に1円ずつ負担する。 */
+/** 合計(最小単位の整数)を重みで配分する。端数は支払った人から順に1単位ずつ負担する。 */
 export function allocate(total: number, weights: Record<string, number>, first?: string) {
   const ids = Object.keys(weights).filter((id) => weights[id] > 0).sort()
   if (first && ids.includes(first)) {
@@ -43,14 +57,14 @@ export function allocate(total: number, weights: Record<string, number>, first?:
 export interface Totals { paid: number; owed: number; balance: number }
 
 /** paid/owed は支払いのみの集計。balance は精算の送金も反映した残高(+なら受け取る側)。 */
-export function totalsByMember(expenses: Expense[]) {
+export function totalsByMember(expenses: Expense[], base: Base) {
   const t: Record<string, Totals> = {}
   const at = (id: string) => (t[id] ??= { paid: 0, owed: 0, balance: 0 })
   for (const e of expenses) {
-    const yen = yenOf(e)
-    at(e.payer).balance += yen
-    if (e.kind === 'expense') at(e.payer).paid += yen
-    for (const [id, v] of Object.entries(allocate(yen, e.split, e.payer))) {
+    const total = unitsOf(e, base)
+    at(e.payer).balance += total
+    if (e.kind === 'expense') at(e.payer).paid += total
+    for (const [id, v] of Object.entries(allocate(total, e.split, e.payer))) {
       at(id).balance -= v
       if (e.kind === 'expense') at(id).owed += v
     }
@@ -81,19 +95,19 @@ export function sortRows(rows: ExpenseRow[], dir: 'desc' | 'asc') {
   return [...rows].sort((a, b) => s * (a.date.localeCompare(b.date) || a.createdAt - b.createdAt))
 }
 
-export function groupByDate(rows: ExpenseRow[]) {
+export function groupByDate(rows: ExpenseRow[], base: Base) {
   const map = new Map<string, ExpenseRow[]>()
   for (const r of rows) map.set(r.date, [...(map.get(r.date) ?? []), r])
-  return [...map].map(([date, items]) => ({ date, items, total: sumYen(items) }))
+  return [...map].map(([date, items]) => ({ date, items, total: sumUnits(items, base) }))
 }
 
 /** 支払いの合計(精算の送金は含めない) */
-export const sumYen = (rows: Expense[]) =>
-  rows.reduce((s, e) => s + (e.kind === 'expense' ? yenOf(e) : 0), 0)
+export const sumUnits = (rows: Expense[], base: Base) =>
+  rows.reduce((s, e) => s + (e.kind === 'expense' ? unitsOf(e, base) : 0), 0)
 
-export function tagTotals(rows: Expense[]) {
+export function tagTotals(rows: Expense[], base: Base) {
   const t: Record<string, number> = {}
-  for (const e of rows) if (e.kind === 'expense') t[e.tag] = (t[e.tag] ?? 0) + yenOf(e)
+  for (const e of rows) if (e.kind === 'expense') t[e.tag] = (t[e.tag] ?? 0) + unitsOf(e, base)
   return Object.entries(t).sort((a, b) => b[1] - a[1])
 }
 

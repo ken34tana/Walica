@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { allocate, fixedMoney, fmtYen, ordered, parseAmount, tagList, today } from './calc'
+import { allocate, baseOf, fixedMoney, fmtUnits, fmtYen, ordered, parseAmount, tagList, toUnits, today, unitsOf } from './calc'
 import { Sheet } from './Sheet'
 import { CURRENCIES, type Expense, type ExpenseRow, type Group } from './types'
 
@@ -12,6 +12,7 @@ export function ExpenseForm({ g, initial, onSave, onDelete, onAddTag, onClose }:
 }) {
   const members = ordered(g.members)
   const money = fixedMoney(g)
+  const base = baseOf(g)
   const settlement = initial?.kind === 'settlement'
   const [payer, setPayer] = useState(() => {
     const last = localStorage.getItem(PAYER) ?? ''
@@ -36,17 +37,18 @@ export function ExpenseForm({ g, initial, onSave, onDelete, onAddTag, onClose }:
   const total = parseAmount(amount)
   const yenRate = currency === 'JPY' ? 1 : byGroup ? money!.rate : parseAmount(rate)
   const yen = Math.round(total * yenRate)
+  const units = toUnits(total, currency, yenRate, base)
   const partOf = (id: string) => (parts[id]?.trim() ? parseAmount(parts[id]) : 0)
   // 0.1 + 0.2 のような誤差を避けるため、小数第2位で丸めて比較する
   const rest = Math.round((total - members.reduce((s, m) => s + partOf(m.id), 0)) * 100) / 100
-  const equal = yen > 0 ? allocate(yen, Object.fromEntries(on.map((id) => [id, 1])), payer) : {}
+  const equal = units > 0 ? allocate(units, Object.fromEntries(on.map((id) => [id, 1])), payer) : {}
 
   const submit = () => {
     if (!title.trim()) return setError('何の支払いかを入力してください')
     if (!(total > 0) || total > 1e9) return setError('金額を正しく入力してください')
     if (currency === 'JPY' && !Number.isInteger(total)) return setError('円の金額は整数で入力してください')
     if (!(yenRate > 0)) return setError('為替レートを入力してください')
-    if (yen < 1) return setError('円に換算すると1円未満です')
+    if (units < 1) return setError('金額が小さすぎます')
     if (!date) return setError('日付を入力してください')
     if (mode === 'equal' && !on.length) return setError('誰の分かを選んでください')
     if (mode === 'custom' && rest !== 0) return setError('それぞれの金額の合計を、支払い金額と同じにしてください')
@@ -66,7 +68,7 @@ export function ExpenseForm({ g, initial, onSave, onDelete, onAddTag, onClose }:
   if (settlement)
     return (
       <Sheet title="精算の記録" onClose={onClose}>
-        <p>{g.members[payer]?.name} → {members.filter((m) => on.includes(m.id)).map((m) => m.name).join('、')} {fmtYen(yen)}</p>
+        <p>{g.members[payer]?.name} → {members.filter((m) => on.includes(m.id)).map((m) => m.name).join('、')} {fmtUnits(unitsOf(initial, base), base)}</p>
         <p className="muted">削除すると、この金額が精算前の状態に戻ります。</p>
         {del}
       </Sheet>
@@ -92,6 +94,7 @@ export function ExpenseForm({ g, initial, onSave, onDelete, onAddTag, onClose }:
         </label>
       </div>
       {byGroup && <p className="muted">{yen > 0 && `約 ${fmtYen(yen)} `}(1 {currency} = {money!.rate}円・グループ設定のレート)</p>}
+      {currency !== base.currency && base.currency !== 'JPY' && units > 0 && <p className="muted">約 {fmtUnits(units, base)}(1 {base.currency} = {base.rate}円・グループ設定のレート)</p>}
       {currency !== 'JPY' && !byGroup && (
         <label>1 {currency} は何円？
           <input inputMode="decimal" placeholder="例: 150" value={rate} onChange={(e) => setRate(e.target.value)} />
@@ -120,7 +123,7 @@ export function ExpenseForm({ g, initial, onSave, onDelete, onAddTag, onClose }:
           <input type="checkbox" checked={on.includes(m.id)}
             onChange={(e) => setOn(e.target.checked ? [...on, m.id] : on.filter((x) => x !== m.id))} />
           <span>{m.name}</span>
-          {equal[m.id] !== undefined && <span className="muted">{fmtYen(equal[m.id])}</span>}
+          {equal[m.id] !== undefined && <span className="muted">{fmtUnits(equal[m.id], base)}</span>}
         </label>
       ) : (
         <label className="check" key={m.id}>

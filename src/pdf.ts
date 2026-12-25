@@ -1,4 +1,4 @@
-import { fmtAmount, fmtDate, fmtYen, groupByDate, nameOf, ordered, settle, sortRows, sumYen, tagOf, tagTotals, today, totalsByMember, yenOf } from './calc'
+import { baseOf, fmtAmount, fmtDate, fmtUnits, fmtYen, groupByDate, nameOf, ordered, settle, sortRows, sumUnits, tagOf, tagTotals, today, totalsByMember, unitsOf, yenRef } from './calc'
 import type { ExpenseRow, Group } from './types'
 
 // 日本語フォント(数MB)を同梱せずに済むよう、端末のフォントで canvas に描いた A4 ページを
@@ -7,6 +7,8 @@ const W = 595, H = 842, M = 40, SCALE = 2.5
 const FONT = '"Hiragino Sans","Hiragino Kaku Gothic ProN","Noto Sans JP","Noto Sans CJK JP",sans-serif'
 
 export function renderPages(g: Group, rows: ExpenseRow[]): HTMLCanvasElement[] {
+  const base = baseOf(g)
+  const FAINT = '#9aa49f'
   const pages: HTMLCanvasElement[] = []
   let c!: CanvasRenderingContext2D
   let y = 0
@@ -45,16 +47,18 @@ export function renderPages(g: Group, rows: ExpenseRow[]): HTMLCanvasElement[] {
     line('#0f5c4e')
     y += 15
   }
-  const pair = (l: string, r: string, sub = '') => {
+  const pair = (l: string, v: number | null, sub = '') => {
     room(18)
     text(l, M + 4, { max: 220 })
-    if (sub) text(sub, W - M - 100, { size: 8.5, color: '#66736d', right: true })
-    text(r, W - M - 4, { bold: true, right: true })
+    const ref = v === null ? '' : yenRef(v, base)
+    if (ref) text(ref, W - M - 90, { size: 8, color: FAINT, right: true })
+    if (sub) text(sub, W - M - (ref ? 170 : 100), { size: 8.5, color: '#66736d', right: true })
+    if (v !== null) text(fmtUnits(v, base), W - M - 4, { bold: true, right: true })
     y += 17
   }
 
   const asc = sortRows(rows.filter((r) => r.kind === 'expense'), 'asc')
-  const days = groupByDate(asc)
+  const days = groupByDate(asc, base)
 
   newPage()
   y += 14
@@ -62,14 +66,21 @@ export function renderPages(g: Group, rows: ExpenseRow[]): HTMLCanvasElement[] {
   y += 19
   const span = days.length ? `${fmtDate(days[0].date, true)} 〜 ${fmtDate(days[days.length - 1].date, true)}` : '支払いなし'
   text(`${span} / ${asc.length}件`, M, { size: 9.5, color: '#66736d' })
-  text(`合計 ${fmtYen(sumYen(asc))}`, W - M, { size: 14, bold: true, right: true })
+  const sum = sumUnits(asc, base)
+  text(`合計 ${fmtUnits(sum, base)}`, W - M, { size: 14, bold: true, right: true })
+  if (base.currency !== 'JPY') {
+    y += 13
+    text(`1 ${base.currency} = ${base.rate}円で換算`, M, { size: 8, color: FAINT })
+    text(yenRef(sum, base), W - M, { size: 8.5, color: FAINT, right: true })
+  }
 
   section('日付ごとの支払い')
   const heading = (d: (typeof days)[number], cont: boolean) => {
     c.fillStyle = '#e8f0ec'
     c.fillRect(M, y - 12, W - 2 * M, 18)
     text(fmtDate(d.date, true) + (cont ? '(続き)' : ''), M + 6, { bold: true })
-    text(`小計 ${fmtYen(d.total)}`, W - M - 6, { bold: true, right: true })
+    text(`小計 ${fmtUnits(d.total, base)}`, W - M - 6, { bold: true, right: true })
+    text(yenRef(d.total, base), W - M - 120, { size: 8, color: FAINT, right: true })
     y += 21
   }
   for (const d of days) {
@@ -82,11 +93,13 @@ export function renderPages(g: Group, rows: ExpenseRow[]): HTMLCanvasElement[] {
       text(e.title, M + 6, { max: 230 })
       text(tagOf(g, e.tag).name, M + 250, { size: 9, color: '#66736d', max: 70 })
       text(`${nameOf(g, e.payer)} が支払い`, M + 330, { size: 9, color: '#66736d', max: 100 })
-      text(fmtYen(yenOf(e)), W - M - 6, { right: true })
+      text(fmtUnits(unitsOf(e, base), base), W - M - 6, { right: true })
       y += 11
       const who = ordered(g.members).filter((m) => e.split[m.id] > 0).map((m) => m.name).join('、')
-      text(`対象: ${who}${e.currency === 'JPY' ? '' : ` / ${fmtAmount(e)}(1 ${e.currency} = ${e.rate}円)`}`,
-        M + 6, { size: 7.5, color: '#8a958f', max: W - 2 * M - 12 })
+      if (base.currency !== 'JPY')
+        text(e.currency === 'JPY' ? fmtYen(e.amount) : yenRef(unitsOf(e, base), base), W - M - 6, { size: 7.5, color: FAINT, right: true })
+      text(`対象: ${who}${e.currency === 'JPY' || e.currency === base.currency ? '' : ` / ${fmtAmount(e)}(1 ${e.currency} = ${e.rate}円)`}`,
+        M + 6, { size: 7.5, color: '#8a958f', max: W - 2 * M - 92 })
       y += 6
       line('#e3e8e5')
       y += 13
@@ -94,18 +107,18 @@ export function renderPages(g: Group, rows: ExpenseRow[]): HTMLCanvasElement[] {
     y += 6
   }
 
-  const totals = totalsByMember(rows)
+  const totals = totalsByMember(rows, base)
   section('それぞれが支払った合計')
   for (const m of ordered(g.members)) {
     const t = totals[m.id]
-    pair(m.name, fmtYen(t?.paid ?? 0), `負担額 ${fmtYen(t?.owed ?? 0)}`)
+    pair(m.name, t?.paid ?? 0, `負担額 ${fmtUnits(t?.owed ?? 0, base)}`)
   }
   section('タグごとの合計')
-  for (const [id, v] of tagTotals(asc)) pair(tagOf(g, id).name, fmtYen(v))
+  for (const [id, v] of tagTotals(asc, base)) pair(tagOf(g, id).name, v)
   section('精算')
   const ts = settle(totals)
-  if (!ts.length) pair('精算は不要です', '')
-  for (const t of ts) pair(`${nameOf(g, t.from)} → ${nameOf(g, t.to)}`, fmtYen(t.amount))
+  if (!ts.length) pair('精算は不要です', null)
+  for (const t of ts) pair(`${nameOf(g, t.from)} → ${nameOf(g, t.to)}`, t.amount)
 
   pages.forEach((p, i) => {
     c = p.getContext('2d')!

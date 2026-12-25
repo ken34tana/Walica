@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { TrialNote } from './App'
 import {
-  applyMoney, approx, fmtAmount, fmtDate, fmtYen, groupByDate, nameOf, newId, ordered, parseAmount, settle, sortRows, sumYen, tagList, tagOf,
-  tagTotals, today, totalsByMember, yenOf,
+  applyMoney, baseOf, fmtAmount, fmtDate, fmtUnits, fmtYen, fromUnits, groupByDate, nameOf, newId, ordered, parseAmount, settle, sortRows, sumUnits, tagList, tagOf,
+  tagTotals, today, totalsByMember, unitsOf, yenRef, type Base,
 } from './calc'
 import { ExpenseForm } from './ExpenseForm'
 import { deliver, makePdf } from './pdf'
@@ -102,14 +102,16 @@ function History({ g, rows, onEdit, onPdf }: { g: Group; rows: ExpenseRow[]; onE
   const [payer, setPayer] = useState('')
   const expenses = rows.filter((r) => r.kind === 'expense')
   const shown = expenses.filter((r) => (!tag || r.tag === tag) && (!payer || r.payer === payer))
-  const days = groupByDate(sortRows(shown, dir))
+  const base = baseOf(g)
+  const sum = sumUnits(shown, base)
+  const days = groupByDate(sortRows(shown, dir), base)
   if (!expenses.length)
     return <div className="empty"><p>まだ支払いがありません。</p><p>「＋ 支払いを追加」から最初の1件を記録しましょう。</p></div>
   return (
     <>
       <div className="total">
         <span>{tag || payer ? '絞り込み合計' : '合計'}<small>{shown.length}件</small></span>
-        <strong>{fmtYen(sumYen(shown))}<Approx g={g} yen={sumYen(shown)} /></strong>
+        <strong><Money v={sum} base={base} /></strong>
       </div>
       <div className="tools">
         <select aria-label="並び順" value={dir} onChange={(e) => { setDir(e.target.value as 'asc'); localStorage.setItem('wn:sort', e.target.value) }}>
@@ -129,7 +131,7 @@ function History({ g, rows, onEdit, onPdf }: { g: Group; rows: ExpenseRow[]; onE
       {!shown.length && <p className="empty">条件に合う支払いはありません。</p>}
       {days.map((d) => (
         <section className="day" key={d.date}>
-          <h2><span>{fmtDate(d.date, d.date.slice(0, 4) !== today().slice(0, 4))}</span><span>{fmtYen(d.total)}</span></h2>
+          <h2><span>{fmtDate(d.date, d.date.slice(0, 4) !== today().slice(0, 4))}</span><span className="day-sum"><Money v={d.total} base={base} /></span></h2>
           {d.items.map((e) => <Row key={e.id} g={g} e={e} onClick={() => onEdit(e)} />)}
         </section>
       ))}
@@ -142,6 +144,7 @@ function Row({ g, e, onClick }: { g: Group; e: ExpenseRow; onClick: () => void }
   const all = ids.length === Object.keys(g.members).length
   const who = all ? '全員' : ids.map((id) => nameOf(g, id)).join('、')
   const t = tagOf(g, e.tag)
+  const base = baseOf(g)
   return (
     <button className="item" onClick={onClick}>
       <span className="tag-icon" aria-hidden="true">{t.icon}</span>
@@ -150,26 +153,30 @@ function Row({ g, e, onClick }: { g: Group; e: ExpenseRow; onClick: () => void }
         <small>{nameOf(g, e.payer)}が支払い ・ {who}の分{e.mode === 'custom' && '(金額指定)'}</small>
         <small>{t.name}</small>
       </span>
-      <span className="item-amount">{fmtYen(yenOf(e))}{e.currency !== 'JPY' && <small>{fmtAmount(e)}</small>}</span>
+      <span className="item-amount">
+        <Money v={unitsOf(e, base)} base={base} yen={e.currency === 'JPY' ? e.amount : undefined} />
+        {e.currency !== 'JPY' && e.currency !== base.currency && <small>{fmtAmount(e)}</small>}
+      </span>
     </button>
   )
 }
 
 function Summary({ g, rows }: { g: Group; rows: ExpenseRow[] }) {
-  const totals = useMemo(() => totalsByMember(rows), [rows])
-  const total = sumYen(rows)
+  const base = baseOf(g)
+  const totals = totalsByMember(rows, base)
+  const total = sumUnits(rows, base)
   return (
     <>
-      <div className="total"><span>全体の合計</span><strong>{fmtYen(total)}<Approx g={g} yen={total} /></strong></div>
+      <div className="total"><span>全体の合計</span><strong><Money v={total} base={base} /></strong></div>
       <section className="card">
         <h2>それぞれが支払った合計</h2>
         {ordered(g.members).map((m) => {
           const t = totals[m.id] ?? { paid: 0, owed: 0 }
           return (
             <div className="stat" key={m.id}>
-              <div><b>{m.name}</b><strong>{fmtYen(t.paid)}</strong></div>
+              <div><b>{m.name}</b><strong><Money v={t.paid} base={base} /></strong></div>
               <Bar v={t.paid} max={total} />
-              <small>本来の負担額 {fmtYen(t.owed)}</small>
+              <small>本来の負担額 {fmtUnits(t.owed, base)}{yenRef(t.owed, base) && <span className="yen"> ({yenRef(t.owed, base)})</span>}</small>
             </div>
           )
         })}
@@ -177,9 +184,9 @@ function Summary({ g, rows }: { g: Group; rows: ExpenseRow[] }) {
       <section className="card">
         <h2>タグごとの合計</h2>
         {!total && <p className="muted">まだ支払いがありません。</p>}
-        {tagTotals(rows).map(([id, v]) => (
+        {tagTotals(rows, base).map(([id, v]) => (
           <div className="stat" key={id}>
-            <div><b>{tagOf(g, id).icon} {tagOf(g, id).name}</b><strong>{fmtYen(v)}</strong></div>
+            <div><b>{tagOf(g, id).icon} {tagOf(g, id).name}</b><strong><Money v={v} base={base} /></strong></div>
             <Bar v={v} max={total} />
           </div>
         ))}
@@ -187,9 +194,10 @@ function Summary({ g, rows }: { g: Group; rows: ExpenseRow[] }) {
     </>
   )
 }
-const Approx = ({ g, yen }: { g: Group; yen: number }) => {
-  const s = approx(g, yen)
-  return s ? <small className="approx">{s}</small> : null
+/** 基準通貨の金額。外貨が基準のときは円を薄く添える(yen は円で払った場合の正確な額) */
+const Money = ({ v, base, yen }: { v: number; base: Base; yen?: number }) => {
+  const ref = base.currency === 'JPY' ? '' : yen === undefined ? yenRef(v, base) : fmtYen(yen)
+  return <>{fmtUnits(v, base)}{ref && <small className="yen">{ref}</small>}</>
 }
 const Bar = ({ v, max }: { v: number; max: number }) => (
   <div className="bar" aria-hidden="true"><i style={{ width: `${max ? (v / max) * 100 : 0}%` }} /></div>
@@ -198,7 +206,8 @@ const Bar = ({ v, max }: { v: number; max: number }) => (
 function Settle({ g, rows, onRecord, onEdit }: {
   g: Group; rows: ExpenseRow[]; onRecord: (e: Expense) => void; onEdit: (e: ExpenseRow) => void
 }) {
-  const transfers = settle(totalsByMember(rows))
+  const base = baseOf(g)
+  const transfers = settle(totalsByMember(rows, base))
   const done = sortRows(rows.filter((r) => r.kind === 'settlement'), 'desc')
   return (
     <>
@@ -207,11 +216,11 @@ function Settle({ g, rows, onRecord, onEdit }: {
         {!transfers.length && <p className="muted">精算の必要はありません。</p>}
         {transfers.map((t) => (
           <div className="transfer" key={t.from + t.to}>
-            <p><b>{nameOf(g, t.from)}</b> → <b>{nameOf(g, t.to)}</b><strong>{fmtYen(t.amount)}<Approx g={g} yen={t.amount} /></strong></p>
+            <p><b>{nameOf(g, t.from)}</b> → <b>{nameOf(g, t.to)}</b><strong><Money v={t.amount} base={base} /></strong></p>
             <button className="secondary" onClick={() => {
-              if (confirm(`${nameOf(g, t.from)}から${nameOf(g, t.to)}へ ${fmtYen(t.amount)} を渡したことを記録しますか？`))
+              if (confirm(`${nameOf(g, t.from)}から${nameOf(g, t.to)}へ ${fmtUnits(t.amount, base)} を渡したことを記録しますか？`))
                 onRecord({
-                  kind: 'settlement', title: '精算', payer: t.from, amount: t.amount, currency: 'JPY', rate: 1,
+                  kind: 'settlement', title: '精算', payer: t.from, amount: fromUnits(t.amount, base), currency: base.currency, rate: base.rate,
                   mode: 'equal', split: { [t.to]: 1 }, tag: 'other', date: today(), createdAt: Date.now(),
                 })
             }}>精算済みにする</button>
@@ -225,7 +234,7 @@ function Settle({ g, rows, onRecord, onEdit }: {
           {done.map((e) => (
             <button className="item" key={e.id} onClick={() => onEdit(e)}>
               <span className="item-main"><b>{nameOf(g, e.payer)} → {nameOf(g, Object.keys(e.split)[0])}</b><small>{fmtDate(e.date)}</small></span>
-              <span className="item-amount">{fmtYen(yenOf(e))}</span>
+              <span className="item-amount"><Money v={unitsOf(e, base)} base={base} yen={e.currency === 'JPY' ? e.amount : undefined} /></span>
             </button>
           ))}
         </section>
@@ -329,7 +338,7 @@ function MoneySettings({ g, patch }: { g: Group; patch: (p: Record<string, unkno
               </label>
             )}
           </div>
-          <p className="muted">新しい支払いは最初からこの通貨になります。{currency !== 'JPY' && `入力済みの ${currency} の支払いも、すべてこのレートで計算し直します。`}</p>
+          <p className="muted">新しい支払いは最初からこの通貨になります。{currency !== 'JPY' && `合計や精算も ${currency} で表示し、円は参考として添えます。入力済みの ${currency} の支払いも、すべてこのレートで計算し直します。`}</p>
         </>
       )}
       {error && <p className="error" role="alert">{error}</p>}
