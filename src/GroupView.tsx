@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { TrialNote } from './App'
 import {
-  fmtAmount, fmtDate, fmtYen, groupByDate, nameOf, newId, ordered, settle, sortRows, sumYen, tagList, tagOf,
+  applyMoney, approx, fmtAmount, fmtDate, fmtYen, groupByDate, nameOf, newId, ordered, parseAmount, settle, sortRows, sumYen, tagList, tagOf,
   tagTotals, today, totalsByMember, yenOf,
 } from './calc'
 import { ExpenseForm } from './ExpenseForm'
 import { deliver, makePdf } from './pdf'
 import { Sheet } from './Sheet'
 import type { Snapshot, Store } from './store'
-import type { Expense, ExpenseRow, Group } from './types'
+import { CURRENCIES, type Expense, type ExpenseRow, type Group } from './types'
 
 type Tab = 'history' | 'summary' | 'settle'
 type SheetState = null | 'settings' | 'pdf' | 'share' | { edit: ExpenseRow | null }
@@ -46,7 +46,9 @@ export function GroupView({ store, gid, onHome, onLoaded }: {
     )
   }
 
-  const run = (p: Promise<void>) => void p.catch((e) => alert(`保存できませんでした: ${e.message}`))
+  const rows = applyMoney(g, exp.data)
+  const run = (p: Promise<void>) => void p.catch((e) => alert(`保存できませんでした: ${
+    e.code === 'permission-denied' ? 'データベースに拒否されました。Firebaseのルールが最新か確認してください。' : e.message}`))
   const save = (id: string | null, e: Expense) => { run(store.putExpense(gid, id ?? newId(), e)); setSheet(null) }
   const status = !store.shared ? '' : group.pending || exp.pending ? '未送信あり' : exp.offline ? 'オフライン' : '同期済み'
 
@@ -64,9 +66,9 @@ export function GroupView({ store, gid, onHome, onLoaded }: {
       <main>
         {!store.shared && <TrialNote />}
         {error && <p className="error" role="alert">{error}</p>}
-        {tab === 'history' && <History g={g} rows={exp.data} onEdit={(e) => setSheet({ edit: e })} onPdf={() => setSheet('pdf')} />}
-        {tab === 'summary' && <Summary g={g} rows={exp.data} />}
-        {tab === 'settle' && <Settle g={g} rows={exp.data} onEdit={(e) => setSheet({ edit: e })} onRecord={(e) => save(null, e)} />}
+        {tab === 'history' && <History g={g} rows={rows} onEdit={(e) => setSheet({ edit: e })} onPdf={() => setSheet('pdf')} />}
+        {tab === 'summary' && <Summary g={g} rows={rows} />}
+        {tab === 'settle' && <Settle g={g} rows={rows} onEdit={(e) => setSheet({ edit: e })} onRecord={(e) => save(null, e)} />}
       </main>
       <button className="fab" onClick={() => setSheet({ edit: null })}>＋ 支払いを追加</button>
       <nav>
@@ -76,9 +78,9 @@ export function GroupView({ store, gid, onHome, onLoaded }: {
       </nav>
 
       {sheet === 'share' && <Share g={g} shared={store.shared} onClose={() => setSheet(null)} />}
-      {sheet === 'pdf' && <PdfSheet g={g} rows={exp.data} onClose={() => setSheet(null)} />}
+      {sheet === 'pdf' && <PdfSheet g={g} rows={rows} onClose={() => setSheet(null)} />}
       {sheet === 'settings' && (
-        <Settings g={g} rows={exp.data} patch={(p) => run(store.patchGroup(gid, p))} onClose={() => setSheet(null)} />
+        <Settings g={g} rows={rows} patch={(p) => run(store.patchGroup(gid, p))} onClose={() => setSheet(null)} />
       )}
       {sheet && typeof sheet === 'object' && (
         <ExpenseForm g={g} initial={sheet.edit} onClose={() => setSheet(null)}
@@ -107,7 +109,7 @@ function History({ g, rows, onEdit, onPdf }: { g: Group; rows: ExpenseRow[]; onE
     <>
       <div className="total">
         <span>{tag || payer ? '絞り込み合計' : '合計'}<small>{shown.length}件</small></span>
-        <strong>{fmtYen(sumYen(shown))}</strong>
+        <strong>{fmtYen(sumYen(shown))}<Approx g={g} yen={sumYen(shown)} /></strong>
       </div>
       <div className="tools">
         <select aria-label="並び順" value={dir} onChange={(e) => { setDir(e.target.value as 'asc'); localStorage.setItem('wn:sort', e.target.value) }}>
@@ -158,7 +160,7 @@ function Summary({ g, rows }: { g: Group; rows: ExpenseRow[] }) {
   const total = sumYen(rows)
   return (
     <>
-      <div className="total"><span>全体の合計</span><strong>{fmtYen(total)}</strong></div>
+      <div className="total"><span>全体の合計</span><strong>{fmtYen(total)}<Approx g={g} yen={total} /></strong></div>
       <section className="card">
         <h2>それぞれが支払った合計</h2>
         {ordered(g.members).map((m) => {
@@ -185,6 +187,10 @@ function Summary({ g, rows }: { g: Group; rows: ExpenseRow[] }) {
     </>
   )
 }
+const Approx = ({ g, yen }: { g: Group; yen: number }) => {
+  const s = approx(g, yen)
+  return s ? <small className="approx">{s}</small> : null
+}
 const Bar = ({ v, max }: { v: number; max: number }) => (
   <div className="bar" aria-hidden="true"><i style={{ width: `${max ? (v / max) * 100 : 0}%` }} /></div>
 )
@@ -201,7 +207,7 @@ function Settle({ g, rows, onRecord, onEdit }: {
         {!transfers.length && <p className="muted">精算の必要はありません。</p>}
         {transfers.map((t) => (
           <div className="transfer" key={t.from + t.to}>
-            <p><b>{nameOf(g, t.from)}</b> → <b>{nameOf(g, t.to)}</b><strong>{fmtYen(t.amount)}</strong></p>
+            <p><b>{nameOf(g, t.from)}</b> → <b>{nameOf(g, t.to)}</b><strong>{fmtYen(t.amount)}<Approx g={g} yen={t.amount} /></strong></p>
             <button className="secondary" onClick={() => {
               if (confirm(`${nameOf(g, t.from)}から${nameOf(g, t.to)}へ ${fmtYen(t.amount)} を渡したことを記録しますか？`))
                 onRecord({
@@ -287,9 +293,53 @@ function Settings({ g, rows, patch, onClose }: {
         <input maxLength={60} value={name} onChange={(e) => setName(e.target.value)}
           onBlur={() => (name.trim() ? name.trim() !== g.name && patch({ name: name.trim() }) : setName(g.name))} />
       </label>
+      <MoneySettings g={g} patch={patch} />
       <NameList title="メンバー" items={ordered(g.members)} field="members" used={usedMember} patch={patch} min={2} />
       <NameList title="追加したタグ" items={ordered(g.tags)} field="tags" used={usedTag} patch={patch} min={0} />
     </Sheet>
+  )
+}
+
+function MoneySettings({ g, patch }: { g: Group; patch: (p: Record<string, unknown>) => void }) {
+  const saved = g.money ?? { mode: 'each', currency: 'JPY', rate: 1 }
+  const [mode, setMode] = useState(saved.mode)
+  const [currency, setCurrency] = useState(saved.currency)
+  const [rate, setRate] = useState(saved.currency === 'JPY' ? '' : String(saved.rate))
+  const [error, setError] = useState('')
+  const r = currency === 'JPY' ? 1 : parseAmount(rate)
+  const same = mode === saved.mode && (mode === 'each' || (currency === saved.currency && r === saved.rate))
+  return (
+    <>
+      <h3>通貨とレート</h3>
+      <div className="seg" role="group" aria-label="通貨モード">
+        <button aria-pressed={mode === 'each'} onClick={() => setMode('each')}>その都度</button>
+        <button aria-pressed={mode === 'fixed'} onClick={() => setMode('fixed')}>一括設定</button>
+      </div>
+      {mode === 'each' ? <p className="muted">支払いごとに通貨とレートを入力します。</p> : (
+        <>
+          <div className="row">
+            <label>グループの通貨
+              <select value={currency} onChange={(e) => { setCurrency(e.target.value); setRate('') }}>
+                {CURRENCIES.map((c) => <option key={c}>{c}</option>)}
+              </select>
+            </label>
+            {currency !== 'JPY' && (
+              <label>1 {currency} は何円？
+                <input inputMode="decimal" placeholder="例: 150" value={rate} onChange={(e) => setRate(e.target.value)} />
+              </label>
+            )}
+          </div>
+          <p className="muted">新しい支払いは最初からこの通貨になります。{currency !== 'JPY' && `入力済みの ${currency} の支払いも、すべてこのレートで計算し直します。`}</p>
+        </>
+      )}
+      {error && <p className="error" role="alert">{error}</p>}
+      <button className="secondary" disabled={same} onClick={() => {
+        if (mode === 'fixed' && !(r > 0)) return setError('為替レートを入力してください')
+        setError('')
+        // その都度モードに戻すときも、次に切り替えるときのために通貨とレートは残す
+        patch({ money: mode === 'fixed' ? { mode, currency, rate: r } : { ...saved, mode } })
+      }}>{same ? '保存済み' : '通貨の設定を保存'}</button>
+    </>
   )
 }
 

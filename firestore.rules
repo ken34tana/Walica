@@ -6,7 +6,11 @@ service cloud.firestore {
     match /groups/{gid} {
       function validGroup() {
         let d = request.resource.data;
-        return d.keys().hasOnly(['name', 'members', 'tags', 'createdAt'])
+        return d.keys().hasOnly(['name', 'members', 'tags', 'createdAt', 'money'])
+          && (!('money' in d) || (d.money.keys().hasOnly(['mode', 'currency', 'rate'])
+            && d.money.mode in ['each', 'fixed']
+            && d.money.currency is string && d.money.currency.size() == 3
+            && d.money.rate is number && d.money.rate > 0))
           && d.name is string && d.name.size() > 0 && d.name.size() <= 60
           && d.members is map && d.members.size() <= 50
           && d.tags is map && d.tags.size() <= 50

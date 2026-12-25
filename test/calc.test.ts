@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
-import { allocate, groupByDate, newId, parseAmount, parseGroupId, settle, sortRows, sumYen, totalsByMember } from '../src/calc'
-import type { ExpenseRow } from '../src/types'
+import { allocate, applyMoney, approx, groupByDate, newId, parseAmount, parseGroupId, settle, sortRows, sumYen, totalsByMember } from '../src/calc'
+import type { ExpenseRow, Group } from '../src/types'
 
 const ex = (p: Partial<ExpenseRow>): ExpenseRow => ({
   id: 'x', kind: 'expense', title: 't', payer: 'a', amount: 1000, currency: 'JPY', rate: 1,
@@ -49,4 +49,13 @@ test('入力の解釈', () => {
   expect(parseGroupId(`https://x.github.io/Walica/?g=${id}`)).toBe(id)
   expect(parseGroupId(` ${id} `)).toBe(id)
   expect(parseGroupId('https://x.github.io/Walica/')).toBeNull()
+})
+test('一括設定モードは同じ通貨だけに設定レートを適用し、その都度に戻すと元に戻る', () => {
+  const g: Group = { name: 'g', members: {}, tags: {}, createdAt: 1, money: { mode: 'fixed', currency: 'USD', rate: 160 } }
+  const rows = [ex({ amount: 10, currency: 'USD', rate: 150 }), ex({ amount: 10, currency: 'EUR', rate: 170 }), ex({ amount: 500 })]
+  expect(sumYen(applyMoney(g, rows))).toBe(1600 + 1700 + 500)
+  expect(approx(g, 1600)).toBe('約 10 USD')
+  const each: Group = { ...g, money: { ...g.money!, mode: 'each' } }
+  expect(sumYen(applyMoney(each, rows))).toBe(1500 + 1700 + 500)
+  expect(approx(each, 1600)).toBe('')
 })

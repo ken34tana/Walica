@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { allocate, fmtYen, ordered, parseAmount, tagList, today } from './calc'
+import { allocate, fixedMoney, fmtYen, ordered, parseAmount, tagList, today } from './calc'
 import { Sheet } from './Sheet'
 import { CURRENCIES, type Expense, type ExpenseRow, type Group } from './types'
 
@@ -11,6 +11,7 @@ export function ExpenseForm({ g, initial, onSave, onDelete, onAddTag, onClose }:
   onAddTag: (name: string) => string; onClose: () => void
 }) {
   const members = ordered(g.members)
+  const money = fixedMoney(g)
   const settlement = initial?.kind === 'settlement'
   const [payer, setPayer] = useState(() => {
     const last = localStorage.getItem(PAYER) ?? ''
@@ -18,7 +19,7 @@ export function ExpenseForm({ g, initial, onSave, onDelete, onAddTag, onClose }:
   })
   const [title, setTitle] = useState(initial?.title ?? '')
   const [amount, setAmount] = useState(initial ? str(initial.amount) : '')
-  const [currency, setCurrency] = useState(initial?.currency ?? 'JPY')
+  const [currency, setCurrency] = useState(initial?.currency ?? money?.currency ?? 'JPY')
   const [rate, setRate] = useState(initial && initial.currency !== 'JPY' ? str(initial.rate) : '')
   const [tag, setTag] = useState(initial?.tag ?? 'food')
   const [date, setDate] = useState(initial?.date ?? today())
@@ -29,8 +30,11 @@ export function ExpenseForm({ g, initial, onSave, onDelete, onAddTag, onClose }:
     initial?.mode === 'custom' ? Object.fromEntries(Object.entries(initial.split).map(([k, v]) => [k, str(v)])) : {})
   const [error, setError] = useState('')
 
+  const byGroup = currency !== 'JPY' && currency === money?.currency // レートはグループ設定を使う
+  // 一括設定モードでは、設定した通貨と円だけを選択肢にする
+  const choices = money ? [...new Set([money.currency, 'JPY', initial?.currency ?? money.currency])] : CURRENCIES
   const total = parseAmount(amount)
-  const yenRate = currency === 'JPY' ? 1 : parseAmount(rate)
+  const yenRate = currency === 'JPY' ? 1 : byGroup ? money!.rate : parseAmount(rate)
   const yen = Math.round(total * yenRate)
   const partOf = (id: string) => (parts[id]?.trim() ? parseAmount(parts[id]) : 0)
   // 0.1 + 0.2 のような誤差を避けるため、小数第2位で丸めて比較する
@@ -83,11 +87,12 @@ export function ExpenseForm({ g, initial, onSave, onDelete, onAddTag, onClose }:
         </label>
         <label>通貨
           <select value={currency} onChange={(e) => { setCurrency(e.target.value); setRate('') }}>
-            {CURRENCIES.map((c) => <option key={c}>{c}</option>)}
+            {choices.map((c) => <option key={c}>{c}</option>)}
           </select>
         </label>
       </div>
-      {currency !== 'JPY' && (
+      {byGroup && <p className="muted">{yen > 0 && `約 ${fmtYen(yen)} `}(1 {currency} = {money!.rate}円・グループ設定のレート)</p>}
+      {currency !== 'JPY' && !byGroup && (
         <label>1 {currency} は何円？
           <input inputMode="decimal" placeholder="例: 150" value={rate} onChange={(e) => setRate(e.target.value)} />
           {yen > 0 && <small>約 {fmtYen(yen)}</small>}

@@ -71,3 +71,5 @@ dialog::backdrop { background: #0c1f1a80; }
 .chips [aria-pressed=true] { background: var(--main); border-color: var(--main); color: #fff; font-weight: 700; }
 .seg { display: flex; background: var(--tint); border-radius: 10px; padding: 3px; } .seg button { flex: 1; min-height: 40px; border-radius: 8px; font-size: 14px; } .seg [aria-pressed=true] { background: #fff; font-weight: 700; }
 .check { display: flex; align-items: center; gap: 12px; min-height: 44px; font-size: 16px; font-weight: 400; } .check > span:first-of-type { flex: 1; } .check input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--main); } .check input:not([type=checkbox]) { width: 140px; text-align: right; }
+.approx { display: block; text-align: right; font-size: 13px; font-weight: 400; } .total strong { text-align: right; line-height: 1.2; }
+.total .approx { margin: 0; }

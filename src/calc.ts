@@ -1,6 +1,25 @@
-import { DEFAULT_TAGS, type Expense, type ExpenseRow, type Group } from './types'
+import { DEFAULT_TAGS, type Expense, type ExpenseRow, type Group, type Money } from './types'
 
 export const yenOf = (e: Expense) => Math.round(e.amount * e.rate)
+
+export const fixedMoney = (g: Group): Money | null => (g.money?.mode === 'fixed' ? g.money : null)
+
+/**
+ * 一括設定モードでは、設定と同じ通貨の支払いを設定のレートで換算し直す。
+ * 保存データは書き換えないので、その都度モードに戻せば入力時のレートに戻る。
+ */
+export function applyMoney(g: Group, rows: ExpenseRow[]) {
+  const m = fixedMoney(g)
+  return m && m.currency !== 'JPY' ? rows.map((r) => (r.currency === m.currency ? { ...r, rate: m.rate } : r)) : rows
+}
+
+/** 一括設定モード(外貨)のときの、円に対する参考額。それ以外は空文字 */
+export function approx(g: Group, yen: number) {
+  const m = fixedMoney(g)
+  if (!m || m.currency === 'JPY') return ''
+  const v = yen / m.rate
+  return `約 ${v.toLocaleString('ja-JP', { maximumFractionDigits: v < 1000 ? 2 : 0 })} ${m.currency}`
+}
 
 /** 円の合計を重みで整数に配分する。端数は支払った人から順に1円ずつ負担する。 */
 export function allocate(total: number, weights: Record<string, number>, first?: string) {

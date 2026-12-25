@@ -1,9 +1,12 @@
 export interface Member { name: string; order: number }
+/** 通貨の扱い。each = 支払いごとに指定、fixed = グループで決めた通貨とレートを一律に使う */
+export interface Money { mode: 'each' | 'fixed'; currency: string; rate: number }
 export interface Group {
   name: string
   members: Record<string, Member>
   tags: Record<string, Member> // ユーザーが追加したタグ
   createdAt: number
+  money?: Money // 未設定は each と同じ
 }
 export interface Expense {
   kind: 'expense' | 'settlement' // settlement = 精算の送金記録(支払い合計には含めない)

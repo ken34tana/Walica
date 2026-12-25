@@ -68,21 +68,42 @@ async function firestoreStore(emulator: boolean): Promise<Store> {
   const g = (gid: string) => fs.doc(db, 'groups', gid)
   const e = (gid: string, id: string) => fs.doc(db, 'groups', gid, 'expenses', id)
   const opt = { includeMetadataChanges: true }
+  // 作成の書き込みと最初の読み取りが競合すると「存在しない」が端末に残ることがあるため、
+  // 作成直後は書き込みの完了(圏外なら最長3秒)を待ってから購読する
+  const creating = new Map<string, { group: Group; settled: Promise<unknown> }>()
   return {
     shared: true,
-    watchGroup: (gid, cb, err) =>
-      fs.onSnapshot(g(gid), opt, (s) =>
-        cb({
-          data: s.exists() ? (s.data() as Group) : null,
-          pending: s.metadata.hasPendingWrites, offline: s.metadata.fromCache,
-        }), err),
+    watchGroup: (gid, cb, err) => {
+      let stop: (() => void) | undefined
+      let closed = false
+      const start = () => {
+        if (closed) return
+        stop = fs.onSnapshot(g(gid), opt, (s) =>
+          cb({
+            data: s.exists() ? (s.data() as Group) : null,
+            pending: s.metadata.hasPendingWrites, offline: s.metadata.fromCache,
+          }), err)
+      }
+      const c = creating.get(gid)
+      if (c) {
+        cb({ data: c.group, pending: true, offline: false })
+        c.settled.then(start)
+      } else start()
+      return () => { closed = true; stop?.() }
+    },
     watchExpenses: (gid, cb, err) =>
       fs.onSnapshot(fs.collection(db, 'groups', gid, 'expenses'), opt, (s) =>
         cb({
           data: s.docs.map((d) => ({ ...(d.data() as Expense), id: d.id })),
           pending: s.metadata.hasPendingWrites, offline: s.metadata.fromCache,
         }), err),
-    createGroup: (gid, v) => fs.setDoc(g(gid), v),
+    createGroup: (gid, group) => {
+      const write = fs.setDoc(g(gid), group)
+      const timeout = new Promise((done) => setTimeout(done, 3000))
+      const settled = Promise.race([write.catch(() => {}), timeout]).then(() => creating.delete(gid))
+      creating.set(gid, { group, settled })
+      return write
+    },
     patchGroup: (gid, patch) =>
       fs.updateDoc(g(gid), Object.fromEntries(
         Object.entries(patch).map(([k, v]) => [k, v === null ? fs.deleteField() : v]),
